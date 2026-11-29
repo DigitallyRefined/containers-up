@@ -28,14 +28,6 @@ export const host = {
       .as(Host)
       .get({ name });
   },
-  getByRepoAndHost: async (repoHost: string, repo: string) => {
-    const db = await getDb();
-
-    return db
-      .query(`SELECT * FROM host WHERE repoHost=$repoHost AND repo=$repo`)
-      .as(Host)
-      .get({ repoHost, repo });
-  },
   upsert: async ({
     id,
     name,
