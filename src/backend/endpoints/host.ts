@@ -78,33 +78,42 @@ export const postHost = async (host: Host, options: { createSshKey?: boolean } =
   return { message: 'ok' };
 };
 
+const buildSshConfig = (hosts: Host[]) => `${hosts
+  .map(
+    (r) => `Host ${r.name}
+    HostName ${r.sshHost.split('@')[1]}
+    User ${r.sshHost.split('@')[0]}
+    IdentityFile ~/.ssh/id_ed25519-${r.name}
+    ControlPath ~/.ssh-control-docker-%C`
+  )
+  .join('\n\n')}
+
+Host *
+    StrictHostKeyChecking no
+    ControlMaster auto
+    # App commands connect with user@hostname, while Docker contexts connect
+    # with the host alias above. Keep their multiplexed masters separate because
+    # Docker may connect before the SSH agent exists, which would otherwise
+    # leave agent forwarding without a live agent.
+    ControlPath ~/.ssh-control-app-%C
+    ControlPersist ${process.env.SSH_CONTROL_PERSIST || '20m'}
+    ForwardAgent yes`;
+
+const writeSshConfig = async (hosts: Host[]) => {
+  await fs.mkdir(path.dirname(sshConfigPath), { recursive: true });
+  await fs.unlink(sshConfigPath).catch(() => null);
+  await fs.writeFile(sshConfigPath, buildSshConfig(hosts), { mode: 0o600 });
+};
+
+export const refreshSshConfig = async () => {
+  await writeSshConfig(await getHosts());
+};
+
 const createFiles = async (host: Host, options: { createSshKey?: boolean } = {}) => {
   const { createSshKey = true } = options;
 
-  const hostSshConfig = (await getHosts())
-    .filter((r) => r.id !== host.id)
-    .concat(host ?? [])
-    .map(
-      (r) => `Host ${r.name}
-    HostName ${r.sshHost.split('@')[1]}
-    User ${r.sshHost.split('@')[0]}
-    IdentityFile ~/.ssh/id_ed25519-${r.name}`
-    )
-    .join('\n\n');
-
-  await fs.unlink(sshConfigPath).catch(() => null);
-  await fs.writeFile(
-    sshConfigPath,
-    `Host *
-    StrictHostKeyChecking no
-    ControlMaster auto
-    ControlPath ~/.ssh-control-%C
-    ControlPersist ${process.env.SSH_CONTROL_PERSIST || '20m'}
-    ForwardAgent yes
-    
-${hostSshConfig}`,
-    { mode: 0o600 }
-  );
+  const hosts = (await getHosts()).filter((r) => r.id !== host.id).concat(host ?? []);
+  await writeSshConfig(hosts);
 
   // Only create SSH key file if requested and we have a valid key
   if (createSshKey && host.sshKey && host.sshKey.trim() !== '') {
