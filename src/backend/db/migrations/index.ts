@@ -35,6 +35,10 @@ const migrations = [
     version: 7,
     file: '1.4.9.sql',
   },
+  {
+    version: 8,
+    file: '1.4.19.sql',
+  },
 ];
 
 export const checkIfDatabaseNeedsUpdating = async () => {

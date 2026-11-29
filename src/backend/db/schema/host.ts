@@ -31,8 +31,7 @@ export const hostCreateTableSql = `
     cron TEXT,
     squashUpdates INTEGER DEFAULT 0,
     sortOrder INTEGER,
-    created DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE(repoHost, repo)
+    created DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
   )
 `;
 
