@@ -55,5 +55,8 @@ export function getContainerStatusColor(status: string, healthStatus?: string) {
 }
 
 export function getFolderName(composeFile: string = '') {
-  return composeFile.split('/').slice(0, -1).join('/') || '/';
+  // Docker can report multiple config files for a single compose project as a
+  // comma-separated list. Use the first file to determine the project folder.
+  const [firstComposeFile = ''] = composeFile.split(',');
+  return firstComposeFile.split('/').slice(0, -1).join('/') || '/';
 }

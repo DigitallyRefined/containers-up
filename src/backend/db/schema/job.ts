@@ -25,7 +25,8 @@ export class JobWithLogs extends Job {
 }
 
 export class JobEnriched extends JobWithLogs {
-  composeFile!: string;
+  composeFile?: string;
+  composeFiles?: string[];
 }
 
 export const jobCreateTableSql = `

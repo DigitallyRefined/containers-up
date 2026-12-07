@@ -1,19 +1,49 @@
-import path from 'node:path';
-
 import { job as jobDb } from '@/backend/db/job';
 import type { Host } from '@/backend/db/schema/host';
 import type { JobWithLogs } from '@/backend/db/schema/job';
 import { getTraefikUrl } from '@/backend/utils';
+import {
+  getComposeFolder,
+  getRelativeComposeFiles,
+  getRelativeComposeFolder,
+  normalizeComposeFolder,
+  parseComposeConfigFiles,
+} from '@/backend/utils/compose';
 import { createDockerExec } from '@/backend/utils/docker';
 import { getIcon } from '@/backend/utils/icon';
 import { mainLogger } from '@/backend/utils/logger';
-import { getFolderName } from '@/frontend/lib/utils';
 
 export type SortOptions = 'updates' | 'uptime' | 'name';
 
 const event = 'containers';
 const logger = mainLogger.child({ event });
 const dockerExec = createDockerExec(logger);
+
+type ComposeService = {
+  Id: string;
+  Name: string;
+  Image: string;
+  State: {
+    Status: string;
+    StartedAt?: string;
+    Health?: {
+      Status?: string;
+    };
+  };
+  Config: {
+    Image: string;
+    Labels: Record<string, string>;
+  };
+  urls?: string[];
+};
+
+type ComposedContainerGroup = {
+  services: ComposeService[];
+  jobs: JobWithLogs[];
+  composeFolder: string;
+  composeFiles: string[];
+  relativeFolder: string;
+};
 
 const getUnusedDockerImages = async (containers: { Image: string }[], images: { ID: string }[]) => {
   const usedImageIds = new Set(containers.map((container) => container.Image));
@@ -38,15 +68,21 @@ const getGroupedContainersRunning = async (context: string, sort: SortOptions) =
 
 const enrichJobsWithComposeFile = (
   jobs: JobWithLogs[],
-  composedContainers: Record<string, unknown>
+  composedContainers: Record<string, ComposedContainerGroup>
 ) => {
   return jobs.map((job) => {
-    const composeFile = Object.keys(composedContainers).find((file) =>
-      job.folder.endsWith(getFolderName(file))
-    );
+    // Jobs at the root of the working folder are stored with an empty folder.
+    const jobFolder = job.folder || '/';
+    const entry =
+      Object.entries(composedContainers).find(([, group]) => group.relativeFolder === jobFolder) ??
+      Object.entries(composedContainers).find(
+        ([, group]) => group.relativeFolder !== '/' && jobFolder.endsWith(group.relativeFolder)
+      );
+
     return {
       ...job,
-      composeFile,
+      composeFile: entry?.[0],
+      composeFiles: entry?.[1].composeFiles,
     };
   });
 };
@@ -57,18 +93,25 @@ export const getContainers = async (selectedHost: Host, sort: SortOptions = 'upd
     getGroupedContainersRunning(selectedHost.name, sort),
   ]);
 
-  const composeFiles = new Set();
-  const composedContainersByComposeFileMap = new Map();
-  const otherComposedContainersByComposeFileMap = new Map();
+  const workingFolder = normalizeComposeFolder(selectedHost.workingFolder);
+  const composedContainersByComposeFileMap = new Map<string, ComposedContainerGroup>();
+  const otherComposedContainersByComposeFileMap = new Map<string, ComposedContainerGroup>();
+
   for (const container of composedContainers) {
     getIcon(container.Config.Labels['com.docker.compose.service']);
 
-    const configFilesLabel = container.Config.Labels['com.docker.compose.project.config_files'];
-    let composeFile = '[unmanaged]';
-    if (configFilesLabel) {
-      composeFiles.add(configFilesLabel);
-      composeFile = configFilesLabel;
-    }
+    const labels = container.Config.Labels as Record<string, string>;
+    const configFiles = parseComposeConfigFiles(labels['com.docker.compose.project.config_files']);
+    const composeFolder =
+      getComposeFolder({
+        configFiles,
+        workingDir: labels['com.docker.compose.project.working_dir'],
+      }) ||
+      workingFolder ||
+      '[unmanaged]';
+    const relativeFolder = getRelativeComposeFolder(composeFolder, workingFolder);
+    const relativeComposeFiles = getRelativeComposeFiles(configFiles, workingFolder);
+    const composeFileKey = relativeComposeFiles.join(',') || relativeFolder || '[unmanaged]';
 
     Object.keys(container.Config.Labels)
       .filter((key) => key.startsWith('traefik.http.routers.') && key.endsWith('.rule'))
@@ -86,43 +129,34 @@ export const getContainers = async (selectedHost: Host, sort: SortOptions = 'upd
         container.urls.push(`http${isTls ? 's' : ''}://${getTraefikUrl(ruleLabel)}`);
       });
 
-    const workingFolder = path.join(selectedHost.workingFolder ?? '', '/');
-    const relativeComposeFile = workingFolder
-      ? composeFile.replace(workingFolder, '')
-      : composeFile;
+    const isInWorkingFolder =
+      Boolean(workingFolder) &&
+      (composeFolder === workingFolder || composeFolder.startsWith(`${workingFolder}/`));
 
     const mapToAddTo =
-      composeFile.includes(workingFolder) &&
+      isInWorkingFolder &&
       (!selectedHost.excludeFolders ||
-        !new RegExp(selectedHost.excludeFolders).test(relativeComposeFile))
+        !new RegExp(selectedHost.excludeFolders).test(relativeFolder))
         ? composedContainersByComposeFileMap
         : otherComposedContainersByComposeFileMap;
 
-    if (!mapToAddTo.has(relativeComposeFile)) {
-      mapToAddTo.set(relativeComposeFile, []);
+    if (!mapToAddTo.has(composeFileKey)) {
+      mapToAddTo.set(composeFileKey, {
+        services: [],
+        jobs: [],
+        composeFolder,
+        composeFiles: configFiles,
+        relativeFolder,
+      });
     }
-    mapToAddTo.get(relativeComposeFile).push(container);
+    mapToAddTo.get(composeFileKey)?.services.push(container);
   }
 
   const composedContainersByComposeFileEntries = await Promise.all(
-    Array.from(composedContainersByComposeFileMap.entries()).map(
-      async ([composeFile, containers]) => {
-        const composeFileFolder = selectedHost.workingFolder
-          ? composeFile.replace(`${selectedHost.workingFolder}/`, '').split('/')
-          : composeFile.split('/');
-        composeFileFolder.pop();
-
-        const folder = path.join('/', composeFileFolder.join('/'));
-        const jobs = await jobDb.getJobsWithLogs(selectedHost.id, folder);
-        return [
-          composeFile,
-          {
-            services: containers,
-            jobs,
-          },
-        ];
-      }
-    )
+    Array.from(composedContainersByComposeFileMap.entries()).map(async ([composeFile, group]) => {
+      const jobs = await jobDb.getJobsWithLogs(selectedHost.id, group.relativeFolder);
+      return [composeFile, { ...group, jobs }] as const;
+    })
   );
 
   if (sort === 'updates') {
@@ -131,7 +165,9 @@ export const getContainers = async (selectedHost: Host, sort: SortOptions = 'upd
       const bHasJobs = b[1].jobs && b[1].jobs.length > 0;
 
       if (aHasJobs && bHasJobs) {
-        return b[1].jobs[0].updated > a[1].jobs[0].updated ? 1 : -1; // Descending order (newest first)
+        const aUpdated = a[1].jobs[0]?.updated ?? 0;
+        const bUpdated = b[1].jobs[0]?.updated ?? 0;
+        return bUpdated > aUpdated ? 1 : -1; // Descending order (newest first)
       } else if (aHasJobs) {
         return -1; // a comes before b
       } else if (bHasJobs) {
@@ -147,9 +183,10 @@ export const getContainers = async (selectedHost: Host, sort: SortOptions = 'upd
       const getLatestStartedAt = (entry: (typeof composedContainersByComposeFileEntries)[0]) => {
         if (!entry[1].services || entry[1].services.length === 0) return 0;
         return Math.max(
-          ...entry[1].services.map((s: { State: { StartedAt: string } }) =>
-            new Date(s.State.StartedAt).getTime()
-          )
+          ...entry[1].services.map((s) => {
+            const state = s.State as { StartedAt?: string } | undefined;
+            return state?.StartedAt ? new Date(state.StartedAt).getTime() : 0;
+          })
         );
       };
 
@@ -169,11 +206,11 @@ export const getContainers = async (selectedHost: Host, sort: SortOptions = 'upd
   );
 
   return {
-    composedContainers: composedContainersByComposeFile as Record<
+    composedContainers: composedContainersByComposeFile as Record<string, ComposedContainerGroup>,
+    otherComposedContainers: Object.fromEntries(otherComposedContainersByComposeFileMap) as Record<
       string,
-      { services: Array<{ Name: string; Image: string; Config: { Image: string } }> }
+      ComposedContainerGroup
     >,
-    otherComposedContainers: Object.fromEntries(otherComposedContainersByComposeFileMap),
     separateContainers: nonComposedContainers,
     images,
     unusedDockerImages: await getUnusedDockerImages(containers, images),

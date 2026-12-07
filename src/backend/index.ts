@@ -95,21 +95,50 @@ const getAuthorizedHost = async (
   return [null, selectedHost];
 };
 
-const resolveAndValidateComposeFolder = async (
+type ComposeResolution =
+  | { composeError: Response; composeFolder?: never; composeFiles?: never }
+  | { composeError?: never; composeFolder: string; composeFiles: string[] };
+
+const resolveAndValidateCompose = async (
   selectedHost: Host,
-  data: { composeFolder?: string }
-) => {
-  if (!data.composeFolder) throw new Error('composeFolder is required');
-  const composeFolder =
-    data.composeFolder !== '/' && data.composeFolder.startsWith('/')
-      ? data.composeFolder
-      : path.join(selectedHost.workingFolder ?? '', data.composeFolder);
-  if (await dockerExec.isInvalidComposeFolder(selectedHost, composeFolder)) {
-    return {
-      composeError: Response.json({ error: 'Invalid or missing compose folder' }, { status: 400 }),
-    };
+  data: { composeFolder?: string; composeFiles?: unknown }
+): Promise<ComposeResolution> => {
+  const requestedComposeFiles = Array.isArray(data.composeFiles)
+    ? data.composeFiles.filter(
+        (file): file is string => typeof file === 'string' && file.trim() !== ''
+      )
+    : [];
+
+  if (!data.composeFolder && requestedComposeFiles.length === 0) {
+    throw new Error('composeFolder is required');
   }
-  return { composeFolder };
+
+  let composeFolder: string;
+  if (data.composeFolder) {
+    composeFolder =
+      data.composeFolder !== '/' && data.composeFolder.startsWith('/')
+        ? data.composeFolder
+        : path.join(selectedHost.workingFolder ?? '', data.composeFolder);
+  } else {
+    composeFolder = path.dirname(requestedComposeFiles[0]);
+  }
+
+  const composeFiles = requestedComposeFiles.map((file) =>
+    file.startsWith('/') ? file : path.join(composeFolder, file)
+  );
+
+  for (const pathToValidate of [composeFolder, ...composeFiles]) {
+    if (await dockerExec.isInvalidComposeFolder(selectedHost, pathToValidate)) {
+      return {
+        composeError: Response.json(
+          { error: 'Invalid or missing compose folder' },
+          { status: 400 }
+        ),
+      };
+    }
+  }
+
+  return { composeFolder, composeFiles };
 };
 
 const serverOptions = {
@@ -371,13 +400,18 @@ export const startServer = () => {
           if (error) return error;
 
           const data = await req.json();
-          const { composeError, composeFolder } = await resolveAndValidateComposeFolder(
+          const { composeError, composeFolder, composeFiles } = await resolveAndValidateCompose(
             selectedHost,
             data
           );
           if (composeError) return composeError;
 
-          return dockerExec.startCompose(selectedHost.name, selectedHost.sshHost, composeFolder);
+          return dockerExec.startCompose(
+            selectedHost.name,
+            selectedHost.sshHost,
+            composeFolder,
+            composeFiles
+          );
         },
 
         async PUT(req) {
@@ -385,7 +419,7 @@ export const startServer = () => {
           if (error) return error;
 
           const data = await req.json();
-          const { composeError, composeFolder } = await resolveAndValidateComposeFolder(
+          const { composeError, composeFolder, composeFiles } = await resolveAndValidateCompose(
             selectedHost,
             data
           );
@@ -403,7 +437,8 @@ export const startServer = () => {
             selectedHost.name,
             selectedHost.sshHost,
             composeFolder,
-            Boolean(data.pullFirst)
+            Boolean(data.pullFirst),
+            composeFiles
           );
         },
 
@@ -412,13 +447,18 @@ export const startServer = () => {
           if (error) return error;
 
           const data = await req.json();
-          const { composeError, composeFolder } = await resolveAndValidateComposeFolder(
+          const { composeError, composeFolder, composeFiles } = await resolveAndValidateCompose(
             selectedHost,
             data
           );
           if (composeError) return composeError;
 
-          return dockerExec.stopCompose(selectedHost.name, selectedHost.sshHost, composeFolder);
+          return dockerExec.stopCompose(
+            selectedHost.name,
+            selectedHost.sshHost,
+            composeFolder,
+            composeFiles
+          );
         },
       },
 

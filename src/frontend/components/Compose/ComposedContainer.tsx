@@ -16,6 +16,7 @@ import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '..
 
 interface ComposedContainerProps {
   composeFolder: string;
+  composeFiles?: string[];
   services: Service[];
   jobs?: JobWithLogs[];
   host: Host;
@@ -27,6 +28,7 @@ interface ComposedContainerProps {
 
 export const ComposedContainer = ({
   composeFolder,
+  composeFiles,
   services,
   jobs,
   host,
@@ -43,7 +45,7 @@ export const ComposedContainer = ({
         <StreamingDialog
           url={`/api/host/${hostName}/compose`}
           method="PUT"
-          body={{ composeFolder }}
+          body={{ composeFolder, composeFiles }}
           dialogTitle={`Restart: ${composeFolder}`}
           tooltipText="Restart all containers in this compose file"
         >
@@ -55,7 +57,7 @@ export const ComposedContainer = ({
         <StreamingDialog
           url={`/api/host/${hostName}/compose`}
           method="DELETE"
-          body={{ composeFolder }}
+          body={{ composeFolder, composeFiles }}
           dialogTitle={`Stop: ${composeFolder}`}
           tooltipText="Stop all containers in this compose file"
         >
@@ -190,6 +192,7 @@ export const ComposedContainer = ({
                       job={job}
                       hostName={hostName}
                       composeFolder={composeFolder}
+                      composeFiles={composeFiles}
                       repoHost={host.repoHost}
                     />
                   ))}

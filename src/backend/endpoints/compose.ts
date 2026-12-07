@@ -17,12 +17,17 @@ export const findNonRunningComposeFiles = async (host: Host) => {
   try {
     const { stdout } = await exec.sshRun(host.name, host.sshHost, findCmd, false);
     const { composedContainers } = await getContainers(host);
+    const runningComposeFiles = new Set(
+      Object.keys(composedContainers).flatMap((composeFiles) =>
+        composeFiles.split(',').map((composeFile) => composeFile.trim())
+      )
+    );
 
     return stdout
       .split('\n')
       .filter((line: string) => /(^|\/)(docker-)?compose\.ya?ml$/.test(line))
       .map((line: string) => line.replace(`${host.workingFolder}/`, ''))
-      .filter((composeFile: string) => !Object.keys(composedContainers).includes(composeFile))
+      .filter((composeFile: string) => !runningComposeFiles.has(composeFile))
       .sort();
   } catch (error) {
     logger.error({ error }, 'Error finding non-running container compose files');
