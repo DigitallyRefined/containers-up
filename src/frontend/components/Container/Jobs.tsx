@@ -57,11 +57,13 @@ export const Jobs = ({
   job,
   hostName,
   composeFolder,
+  composeFiles,
   repoHost = '',
 }: {
   job: JobWithLogs;
   hostName: string;
   composeFolder: string;
+  composeFiles?: string[];
   repoHost?: string;
 }) => {
   const [openJobId, setOpenJobId] = useState<number | null>(null);
@@ -161,7 +163,7 @@ export const Jobs = ({
             <StreamingDialog
               url={`/api/host/${hostName}/compose`}
               method="PUT"
-              body={{ composeFolder, pullFirst: true, job }}
+              body={{ composeFolder, composeFiles, pullFirst: true, job }}
               dialogTitle="Pull image & restart"
               tooltipText="Pull image & restart"
             >

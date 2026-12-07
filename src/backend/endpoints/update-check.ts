@@ -1,5 +1,3 @@
-import path from 'node:path';
-
 import { job as jobDb } from '@/backend/db/job';
 import { log as logDb } from '@/backend/db/log';
 import type { Host } from '@/backend/db/schema/host';
@@ -9,7 +7,6 @@ import { batchPromises } from '@/backend/utils';
 import { getRemoteImageDigestFromRef } from '@/backend/utils/docker/remote-image-digest';
 import { getLogs, mainLogger } from '@/backend/utils/logger';
 import { sendNotification } from '@/backend/utils/notification';
-import { getFolderName } from '@/frontend/lib/utils';
 
 const event = 'update-check';
 const logger = mainLogger.child({ event });
@@ -26,10 +23,12 @@ const getImagesToCheck = async (
   const imagesToCheck = new Map<string, string>();
   const composedContainers = new Map<
     string,
-    Array<{ name: string; image: string; digest: string }>
+    { folder: string; containers: Array<{ name: string; image: string; digest: string }> }
   >();
 
-  for (const [composeFile, { services }] of Object.entries(containers.composedContainers)) {
+  for (const [composeFile, { services, relativeFolder }] of Object.entries(
+    containers.composedContainers
+  )) {
     const containersToCheck = [];
     for (const service of services) {
       if (checkService && checkService !== service.Config.Image) continue;
@@ -46,7 +45,7 @@ const getImagesToCheck = async (
       }
       containersToCheck.push({ name: service.Name, image: service.Config.Image, digest });
     }
-    composedContainers.set(composeFile, containersToCheck);
+    composedContainers.set(composeFile, { folder: relativeFolder, containers: containersToCheck });
   }
 
   return { imagesToCheck, composedContainers };
@@ -119,9 +118,8 @@ export const checkHostForImageUpdates = async (
   // Create a new job
   if (imagesToUpdate.length) {
     for (const imageToUpdate of imagesToUpdate) {
-      for (const [composeFile, containers] of composedContainers) {
+      for (const { folder, containers } of composedContainers.values()) {
         if (containers.some((c) => c.image === imageToUpdate.imageName)) {
-          const folder = path.join('/', getFolderName(composeFile));
           const title = `Bump ${imageToUpdate.imageName} from \`${getSmallHash(
             imageToUpdate.localDigest
           )}\` to \`${getSmallHash(imageToUpdate.remoteDigest)}\` in ${folder}`;

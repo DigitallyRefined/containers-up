@@ -45,6 +45,7 @@ export interface Service {
 interface ComposedContainer {
   services: Service[];
   jobs: JobEnriched[];
+  composeFiles?: string[];
 }
 
 export interface Image {
@@ -60,7 +61,7 @@ export interface ContainersResponse {
     [key: string]: ComposedContainer;
   };
   otherComposedContainers?: {
-    [key: string]: Service[];
+    [key: string]: ComposedContainer;
   };
   separateContainers?: Service[];
   images?: Image[];
@@ -155,6 +156,7 @@ export const ContainerLayout = ({
                   job={job}
                   hostName={selectedHostName}
                   composeFolder={getFolderName(job.composeFile)}
+                  composeFiles={job.composeFiles}
                   repoHost={selectedHost?.repoHost}
                 />
               ))}
@@ -169,6 +171,7 @@ export const ContainerLayout = ({
             <ComposedContainerComponent
               key={composeFile}
               composeFolder={getFolderName(composeFile)}
+              composeFiles={containerData.composeFiles}
               services={containerData.services}
               jobs={containerData.jobs}
               host={selectedHost}
@@ -200,11 +203,12 @@ export const ContainerLayout = ({
             <AccordionTrigger>Other Composed Containers</AccordionTrigger>
             <AccordionContent>
               <div className="grid gap-4 md:grid-cols-1 2xl:grid-cols-2 3xl:grid-cols-3 mb-8">
-                {Object.entries(otherComposedContainers).map(([filename, services]) => (
+                {Object.entries(otherComposedContainers).map(([filename, containerData]) => (
                   <ComposedContainerComponent
                     key={filename}
                     composeFolder={getFolderName(filename)}
-                    services={services}
+                    composeFiles={containerData.composeFiles}
+                    services={containerData.services}
                     host={selectedHost}
                     hideViewDependabot
                     hideCheckForUpdates

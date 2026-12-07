@@ -1,9 +1,25 @@
 import type { Logger } from 'pino';
 
 import type { Host } from '@/backend/db/schema/host';
+import { getComposeFolder, parseComposeConfigFiles } from '@/backend/utils/compose';
 import { createExec } from '@/backend/utils/exec';
 
 export const getDockerCmd = (context: string) => `docker --context "${context}"`;
+
+const quoteShellArg = (value: string) => `"${value.replace(/(["\\$`])/g, '\\$1')}"`;
+
+const getComposeCommand = (composeFolder: string, composeFiles?: string[]) => {
+  const files = (composeFiles ?? []).map((file) => `-f ${quoteShellArg(file)}`).join(' ');
+  return `docker compose --project-directory ${quoteShellArg(composeFolder)}${
+    files ? ` ${files}` : ''
+  }`;
+};
+
+type ComposeProject = {
+  project: string;
+  composeFolder: string;
+  composeFiles: string[];
+};
 
 export const createDockerExec = (logger: Logger) => {
   const exec = createExec(logger);
@@ -25,14 +41,102 @@ export const createDockerExec = (logger: Logger) => {
     return parseDockerStdout(stdout);
   };
 
+  const listContainers = async (context: string) => {
+    const { stdout: containerIds, code } = await exec.run(
+      `${getDockerCmd(context)} ps -aq --no-trunc`,
+      false
+    );
+    if (code !== 0) {
+      logger.error({ code }, `Failed to list containers for docker context "${context}"`);
+      return [];
+    }
+
+    const ids = containerIds.split('\n').filter(Boolean);
+    if (!ids.length) return [];
+
+    return runParsedDockerCommand(
+      `${getDockerCmd(context)} inspect --format "{{json .}}" ${ids.join(' ')}`
+    );
+  };
+
+  const listImages = async (context: string) =>
+    runParsedDockerCommand(
+      `${getDockerCmd(context)} images --no-trunc --digests --format "{{json .}}"`
+    );
+
+  const listComposeProjects = async (context: string): Promise<ComposeProject[]> => {
+    let containers: Awaited<ReturnType<typeof listContainers>>;
+    try {
+      containers = await listContainers(context);
+    } catch (err) {
+      logger.warn({ err }, `Failed to inspect compose projects for "${context}"`);
+      return [];
+    }
+
+    const projects = new Map<string, ComposeProject>();
+
+    for (const container of containers) {
+      const labels = container?.Config?.Labels ?? {};
+      const configFiles = parseComposeConfigFiles(
+        labels['com.docker.compose.project.config_files']
+      );
+      if (!configFiles.length) continue;
+
+      const composeFolder = getComposeFolder({
+        configFiles,
+        workingDir: labels['com.docker.compose.project.working_dir'],
+      });
+      if (!composeFolder) continue;
+
+      const project = labels['com.docker.compose.project'] ?? '';
+      const key = `${project}|${composeFolder}|${configFiles.join(',')}`;
+      if (!projects.has(key)) {
+        projects.set(key, { project, composeFolder, composeFiles: configFiles });
+      }
+    }
+
+    return Array.from(projects.values());
+  };
+
   // Regex that removes ANSI color/control codes (even if ESC is missing)
   // biome-ignore lint/suspicious/noControlCharactersInRegex: matching ANSI escape codes requires the ESC control character
   const stripAnsi = (input: string) => input.replace(/\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])/g, '');
 
-  const runStreamedCommand = (command: string, options?: { hostName: string; host: string }) => {
+  const runStreamedCommand = (
+    command: string,
+    options?: {
+      hostName: string;
+      host: string;
+      onExit?: (code: number | null, output: string) => void;
+    }
+  ) => {
     const encoder = new TextEncoder();
     const decoder = new TextDecoder();
     let closed = false;
+    let exitReported = false;
+    let output = '';
+
+    const reportExit = (code: number | null) => {
+      if (exitReported) return;
+      exitReported = true;
+
+      if (code !== 0) {
+        logger.error(
+          { code, output: output || undefined },
+          `Command exited with code ${code}: ${command}`
+        );
+      }
+
+      options?.onExit?.(code, output);
+    };
+
+    const recordOutput = (data: string | Uint8Array) => {
+      if (!options?.onExit) return;
+
+      // Keep only the tail of the output to avoid unbounded memory usage.
+      const str = typeof data === 'string' ? data : decoder.decode(data);
+      output = `${output}${stripAnsi(str)}`.slice(-20000);
+    };
 
     const stream = new ReadableStream({
       start(controller) {
@@ -64,11 +168,23 @@ export const createDockerExec = (logger: Logger) => {
         };
 
         const handlers = {
-          onStdout: (data: string | Uint8Array) => safeEnqueue(data),
-          onStderr: (data: string | Uint8Array) => safeEnqueue(data),
-          onClose: () => safeClose(),
+          onStdout: (data: string | Uint8Array) => {
+            recordOutput(data);
+            safeEnqueue(data);
+          },
+          onStderr: (data: string | Uint8Array) => {
+            recordOutput(data);
+            safeEnqueue(data);
+          },
+          onClose: (code: number | null) => {
+            reportExit(code);
+            safeClose();
+          },
           onError: (err: Error) => {
-            safeEnqueue(`Error: ${err.message}\n`);
+            const message = `Error: ${err.message}\n`;
+            recordOutput(message);
+            safeEnqueue(message);
+            reportExit(1);
             safeClose();
           },
         };
@@ -95,16 +211,9 @@ export const createDockerExec = (logger: Logger) => {
   };
 
   return {
-    listContainers: async (context: string) =>
-      runParsedDockerCommand(
-        `${getDockerCmd(context)} inspect --format "{{json .}}" $(${getDockerCmd(
-          context
-        )} ps -aq --no-trunc)`
-      ),
-    listImages: async (context: string) =>
-      runParsedDockerCommand(
-        `${getDockerCmd(context)} images --no-trunc --digests --format "{{json .}}"`
-      ),
+    listContainers,
+    listImages,
+    getComposeProjects: listComposeProjects,
     restartStopOrDeleteContainer: (
       context: string,
       containerId: string,
@@ -119,29 +228,48 @@ export const createDockerExec = (logger: Logger) => {
     isInvalidComposeFolder: async (host: Host, composeFolder: string) =>
       typeof composeFolder !== 'string' ||
       !(await exec.pathExistsOnRemote(host.name, host.sshHost, composeFolder)),
-    stopCompose: (hostName: string, host: string, composeFolder: string) => {
-      return runStreamedCommand(`docker compose --project-directory "${composeFolder}" down`, {
+    stopCompose: (
+      hostName: string,
+      host: string,
+      composeFolder: string,
+      composeFiles?: string[]
+    ) => {
+      return runStreamedCommand(`${getComposeCommand(composeFolder, composeFiles)} down`, {
         hostName,
         host,
       });
     },
-    startCompose: (hostName: string, host: string, composeFolder: string) =>
-      runStreamedCommand(`docker compose --project-directory "${composeFolder}" up -d`, {
+    startCompose: (
+      hostName: string,
+      host: string,
+      composeFolder: string,
+      composeFiles?: string[]
+    ) =>
+      runStreamedCommand(`${getComposeCommand(composeFolder, composeFiles)} up -d`, {
         hostName,
         host,
       }),
-    restartCompose: (hostName: string, host: string, composeFolder: string, pullFirst = false) => {
+    restartCompose: (
+      hostName: string,
+      host: string,
+      composeFolder: string,
+      pullFirst = false,
+      composeFiles?: string[],
+      onExit?: (code: number | null, output: string) => void
+    ) => {
+      const composeCommand = getComposeCommand(composeFolder, composeFiles);
       let command = '';
       if (pullFirst) {
-        command = `docker compose --project-directory "${composeFolder}" pull && `;
+        command = `${composeCommand} pull && `;
       }
-      command += `docker compose --project-directory "${composeFolder}" down && docker compose --project-directory "${composeFolder}" up -d`;
+      command += `${composeCommand} down && ${composeCommand} up -d`;
       if (composeFolder.includes('containers-up')) {
         command = `nohup bash -c "${command}" >> /tmp/containers-up.log 2>&1 &`;
       }
       return runStreamedCommand(command, {
         hostName,
         host,
+        onExit,
       });
     },
     getLocalImageDigest: async (context: string, image: string) => {
