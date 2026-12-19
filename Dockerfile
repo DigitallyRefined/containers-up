@@ -1,5 +1,5 @@
 # https://github.com/oven-sh/bun/releases
-FROM oven/bun:1.4.5-alpine AS base
+FROM oven/bun:1.5.0-alpine AS base
 
 RUN apk upgrade --no-cache
 
@@ -16,6 +16,8 @@ COPY package.json bun.lock ./
 RUN bun install
 
 COPY . .
+
+RUN bun run lint
 
 ENV NODE_ENV=production
 RUN bunx @tailwindcss/cli --minify -i ./src/frontend/index.css -o ./src/frontend/index-out.css

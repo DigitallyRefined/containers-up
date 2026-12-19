@@ -1,6 +1,18 @@
 [install]
 minimumReleaseAge = "5d"
+minimumReleaseAgeExcludes = ["@types/bun", "bun-types"]
 peer = false
+
+[fmt]
+printWidth = 100
+singleQuote = true
+trailingComma = "es5"
+sortImports = true
+ignorePatterns = ["/*", "!/src"]
+
+[lint]
+ignorePatterns = ["/*", "!/src"]
+maxWarnings = 0
 
 [serve.static]
 plugins = ["bun-plugin-tailwind"]
